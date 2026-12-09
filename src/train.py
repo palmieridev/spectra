@@ -154,11 +154,22 @@ if __name__ == '__main__':
     parser.add_argument('--n-stars',       type=int,   default=1000)
     parser.add_argument('--min-snr',       type=float, default=10.0)
     parser.add_argument('--cache-dir',     default='data/raw')
+    parser.add_argument('--sdss-snapshot', type=Path, help='Use a saved SDSS .npz dataset')
     parser.add_argument('--learning-rate', type=float, default=0.001)
     parser.add_argument('--val-fraction',  type=float, default=0.15)
     args = parser.parse_args()
 
-    if args.data_source == 'sdss':
+    if args.sdss_snapshot is not None and args.data_source != 'sdss':
+        parser.error('--sdss-snapshot requires --data-source sdss')
+
+    if args.sdss_snapshot is not None:
+        from src.sdss_loader import load_sdss_snapshot
+        try:
+            spectra_all, labels_all = load_sdss_snapshot(args.sdss_snapshot)
+        except (OSError, ValueError, KeyError) as exc:
+            parser.error(f'Cannot load SDSS snapshot {args.sdss_snapshot}: {exc}')
+        print(f"Loaded {spectra_all.shape[0]} spectra from {args.sdss_snapshot}")
+    elif args.data_source == 'sdss':
         print(f"Loading {args.n_stars} SDSS spectra (S/N ≥ {args.min_snr})…")
         from src.data import load_sdss_spectra
         spectra_all, labels_all = load_sdss_spectra(
@@ -169,6 +180,9 @@ if __name__ == '__main__':
         n_wavelengths = 3748
         print(f"Generating {args.n_stars} synthetic spectra ({n_wavelengths} bins)…")
         spectra_all, labels_all = _make_dummy_data(args.n_stars, n_wavelengths)
+
+    if len(spectra_all) < 2:
+        parser.error('Training requires at least two spectra for a training/validation split')
 
     # Train / validation split via sklearn for reproducible shuffling.
     label_arrays = [labels_all[k] for k in OUTPUT_LABELS]

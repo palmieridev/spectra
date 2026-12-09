@@ -12,6 +12,9 @@ PYTEST     := uv run pytest
 SRC        := src
 TESTS      := tests
 OUTPUT_DIR := models
+SDSS_DATASET ?= data/processed/sdss.npz
+SDSS_STARS   ?= 2000
+SDSS_MIN_SNR ?= 15
 
 .DEFAULT_GOAL := help
 
@@ -22,8 +25,8 @@ install: ## Create .venv and install all non-TF dependencies
 	$(UV) sync --extra dev
 
 .PHONY: install-tf
-install-tf: ## Install TensorFlow into the uv environment (Python 3.11/3.12 only)
-	$(UV) pip install "tensorflow==2.13.0"
+install-tf: ## Install the locked training dependencies with Python 3.12
+	$(UV) sync --locked --python 3.12 --extra dev --extra tf
 
 .PHONY: venv
 venv: ## Print the path to the active uv virtual environment
@@ -69,12 +72,12 @@ train-conv1d: ## Train Conv1D model on synthetic dummy data
 		--output-dir $(OUTPUT_DIR)
 
 .PHONY: train-sdss
-train-sdss: ## Train Conv1D model on real SDSS data (requires internet)
+train-sdss: ## Train Conv1D on a saved SDSS dataset, fetching it if absent
+	@test -f "$(SDSS_DATASET)" || $(MAKE) fetch-sdss
 	$(PYTHON) -m src.train \
 		--model-type conv1d \
 		--data-source sdss \
-		--n-stars 2000 \
-		--min-snr 15 \
+		--sdss-snapshot "$(SDSS_DATASET)" \
 		--epochs 100 \
 		--batch-size 128 \
 		--output-dir $(OUTPUT_DIR)
@@ -94,14 +97,8 @@ gpu-info: ## Print TensorFlow GPU / device information
 # ── Data ──────────────────────────────────────────────────────────────────────
 
 .PHONY: fetch-sdss
-fetch-sdss: ## Download a small SDSS sample into data/raw/ (n=200 stars)
-	$(PYTHON) -c "\
-from src.sdss_loader import SDSSLoader; \
-import numpy as np; \
-loader = SDSSLoader(); \
-spectra, labels = loader.build_dataset(n_stars=200, cache_dir='data/raw'); \
-np.save('data/processed/spectra.npy', spectra); \
-print(f'Saved {spectra.shape[0]} spectra to data/processed/')"
+fetch-sdss: ## Download and save a fresh SDSS dataset with labels and observation IDs
+	$(PYTHON) -c 'import sys; from src.sdss_loader import SDSSLoader; spectra, _ = SDSSLoader().build_dataset(n_stars=int(sys.argv[2]), min_snr=float(sys.argv[3]), snapshot_path=sys.argv[1]); print(f"Saved {len(spectra)} spectra to {sys.argv[1]}")' "$(SDSS_DATASET)" "$(SDSS_STARS)" "$(SDSS_MIN_SNR)"
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────
 

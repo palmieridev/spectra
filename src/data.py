@@ -74,7 +74,7 @@ def load_sdss_spectra(
     cache_dir: str = 'data/raw',
     n_stars: int = 1000,
     min_snr: float = 10.0,
-) -> Tuple[np.ndarray, dict]:
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """Load SDSS stellar spectra and SSPP labels for training.
 
     Delegates to :func:`src.sdss_loader.load_sdss_spectra`, which queries
@@ -82,7 +82,7 @@ def load_sdss_spectra(
     runs the full spectral preprocessing pipeline.
 
     Args:
-        cache_dir: Local directory for raw data / astroquery cache.
+        cache_dir: Directory created for compatibility with existing callers.
         n_stars:   Maximum number of spectra to download.
         min_snr:   Minimum median S/N per pixel (SSPP quality cut).
 

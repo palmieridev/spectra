@@ -213,3 +213,6 @@ models/*.keras
 models/*.pkl
 models/*.h5
 models/*.pt
+
+# Generated SDSS datasets
+/data/processed/*.npz

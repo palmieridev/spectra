@@ -128,25 +128,18 @@ temperatures, compositions, velocities = predictions
 
 ## Loading SDSS Data
 
-The `data.py` module provides a template for loading SDSS data. SDSS spectra are typically distributed in FITS format. Implement the `load_sdss_spectra()` function:
+Use the Make targets to fetch a labeled SDSS DR17 dataset and train the Conv1D model.
 
-```python
-def load_sdss_spectra(filepath: str) -> Tuple[np.ndarray, dict]:
-    """Load SDSS spectra from FITS file."""
-    from astropy.io import fits
-    
-    with fits.open(filepath) as hdul:
-        flux = hdul['FLUX'].data  # Shape: (n_spectra, n_wavelengths)
-        wavelength = hdul['WAVE'].data
-        
-        labels = {
-            'temperature': hdul['TEFF'].data,
-            'composition': hdul['[FE/H]'].data,  # Metallicity proxy
-            'radial_velocity': hdul['Z'].data * 299792  # Redshift to km/s
-        }
-    
-    return flux, labels
+```bash
+make install-tf
+make fetch-sdss
+make train-sdss
 ```
+
+The first command saves spectra, labels, and observation IDs together in
+`data/processed/sdss.npz`. The training target reuses that file across runs and
+fetches it if it is missing. See the [SDSS data notes](docs/sdss-data.md) for the
+catalog filters, preprocessing, and dataset options.
 
 ## Best Practices Applied
 
@@ -212,11 +205,10 @@ python -m src.train --epochs 50
 
 ## Next Steps
 
-1. **Integrate real SDSS data**: Implement `load_sdss_spectra()` for your data source
-2. **Add inference pipeline**: Create `src/inference.py` for model serving
-3. **Expand evaluation**: Add metrics for spectral synthesis accuracy
-4. **Hyperparameter tuning**: Use Keras Tuner for AutoML
-5. **Model export**: Convert to TensorFlow Lite for mobile deployment
+1. **Add inference pipeline**: Create `src/inference.py` for model serving
+2. **Expand evaluation**: Add metrics for spectral synthesis accuracy
+3. **Hyperparameter tuning**: Use Keras Tuner for AutoML
+4. **Model export**: Convert to TensorFlow Lite for mobile deployment
 
 ## References
 
