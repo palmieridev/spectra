@@ -216,3 +216,7 @@ models/*.pt
 
 # Generated SDSS datasets
 /data/processed/*.npz
+
+# JavaScript dependencies and Astro generated types
+node_modules/
+.astro/
