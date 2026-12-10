@@ -1,0 +1,30 @@
+---
+interface Props {
+  kind: 'overview' | 'profile';
+  title: string;
+  badge: string;
+  reference: string;
+  window?: string;
+}
+
+const { kind, title, badge, reference, window: windowLabel } = Astro.props;
+---
+
+<section class:list={['card', 'plot-card', kind]} aria-labelledby={`${kind}-title`}>
+  <header class="card-header">
+    <div>
+      <h2 id={`${kind}-title`}>{title}</h2>
+      <p>Continuum-normalized flux</p>
+    </div>
+    <span id={`${kind}-badge`} class:list={['badge', { warm: kind === 'profile' }]}>{badge}</span>
+  </header>
+  <div class="plot">
+    <canvas id={`${kind}-plot`} role="img" aria-label={`${title}. Continuum-normalized flux by observed vacuum wavelength.`}></canvas>
+    <p class="plot-message" id={`${kind}-message`} hidden></p>
+  </div>
+  <footer class="plot-legend">
+    <span><i class="flux-key"></i>Observed flux</span>
+    <span><i class="rest-key"></i>{reference}</span>
+    {windowLabel && <span class="plot-window mono">{windowLabel}</span>}
+  </footer>
+</section>

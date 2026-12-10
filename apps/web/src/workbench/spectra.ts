@@ -40,17 +40,18 @@ function isPredictions(value: unknown): value is Predictions {
     isNumber(value.temperature_k) && isNumber(value.metallicity_dex) && isNumber(value.radial_velocity_km_s);
 }
 
-async function getJson(base: string, path: string, signal: AbortSignal): Promise<unknown> {
+async function getJson(base: string, path: string, signal?: AbortSignal): Promise<unknown> {
+  const timeout = AbortSignal.timeout(12_000);
   const response = await fetch(base.replace(/\/+$/, '') + path, {
     headers: { Accept: 'application/json' },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (!response.ok) throw new Error(`Spectra API returned HTTP ${response.status}`);
   return response.json();
 }
 
-export async function listObservations(base: string, signal: AbortSignal): Promise<Observation[]> {
-  const data = await getJson(base, '/spectra', signal);
+export async function listObservations(base: string, limit: number, offset: number): Promise<Observation[]> {
+  const data = await getJson(base, `/spectra?limit=${limit}&offset=${offset}`);
   if (!isRecord(data) || !Array.isArray(data.observations) || !data.observations.every(isObservation)) {
     throw new Error('Invalid observation list');
   }

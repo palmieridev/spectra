@@ -1,13 +1,170 @@
+---
+import { PUBLIC_SPECTRA_FIXTURE } from 'astro:env/client';
+import SpectrumPlot from '../components/SpectrumPlot.astro';
+import { defaultLine, lineAtlas, lineWindow } from '../workbench/lines';
+import '../workbench/workbench.css';
+
+const formatRest = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2 });
+const featureIndex = [lineAtlas[0], lineAtlas[3], defaultLine];
+const properties = [
+  { key: 'temperature', label: 'Effective temperature', symbol: '♨', detail: 'Tₑff', unit: 'K' },
+  { key: 'metallicity', label: 'Metallicity', symbol: '◇', detail: '[Fe/H]', unit: 'dex' },
+  { key: 'velocity', label: 'Radial velocity', symbol: '↔', detail: 'LOS', unit: 'km/s' },
+];
+---
+
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Spectra</title>
+    <meta name="description" content="Explore SDSS optical spectra and their model-derived stellar properties." />
+    <title>Spectra · Analyst workbench</title>
   </head>
   <body>
-    <main>
-      <h1>Spectra</h1>
+    <aside class="sidebar" aria-label="Workspace">
+      <div class="brand"><span class="brand-symbol" aria-hidden="true">✧</span> Spectra</div>
+      <nav class="workspace-nav" aria-label="Workspace navigation">
+        <p class="eyebrow">Workspace</p>
+        <a class="nav-item current" href="#workbench" aria-current="page"><span aria-hidden="true">⌁</span>Workbench</a>
+        <button type="button" class="nav-item" disabled title="Spectra library is unavailable"><span aria-hidden="true">▤</span>Spectra library</button>
+        <button type="button" class="nav-item" disabled title="Run history is unavailable"><span aria-hidden="true">◷</span>Run history</button>
+      </nav>
+      <section class="observation-list" aria-labelledby="observation-list-heading">
+        <h2 id="observation-list-heading" class="eyebrow">SDSS observations</h2>
+        <ul id="observations" aria-label="Select an observation"></ul>
+        <p id="catalog-status" class="catalog-status" role="status">Loading observations…</p>
+        <button id="retry-catalog" type="button" class="text-button" hidden>Retry list</button>
+        <div id="catalog-pagination" class="pagination" aria-label="Observation pages" role="group" hidden>
+          <button id="previous-page" type="button" aria-label="Previous observation page">‹</button>
+          <span id="page-range" class="mono" aria-live="polite"></span>
+          <button id="next-page" type="button" aria-label="Next observation page">›</button>
+        </div>
+      </section>
+      <div class="workspace-footer"><span aria-hidden="true">▣</span><div>Local workspace <small class="mono">SDSS / SEGUE</small></div></div>
+    </aside>
+
+    <main id="workbench">
+      <div class="breadcrumb-bar">
+        <div class="breadcrumbs"><span>Workspace</span><span aria-hidden="true">›</span><strong>Analyst workbench</strong></div>
+        <span class="badge green">{PUBLIC_SPECTRA_FIXTURE ? 'Synthetic fixture' : 'Read-only'}</span>
+      </div>
+      <header class="observation-header">
+        <div>
+          <p class="eyebrow">Observation</p>
+          <h1 id="observation-title">SDSS spectrum</h1>
+          <p id="observation-meta" class="mono">SDSS optical spectra / Continuum normalized</p>
+        </div>
+        <div class="action">
+          <button class="run-button" type="button" disabled aria-describedby="run-availability"><span aria-hidden="true">▷</span> Run prediction</button>
+          <small id="run-availability">Live inference unavailable</small>
+        </div>
+      </header>
+      <div class="workbench-content">
+        <div class="tabs" role="tablist" aria-label="Spectrum analysis">
+          <button type="button" id="overview-tab" role="tab" aria-controls="overview-panel" aria-selected="true">Overview</button>
+          <button type="button" id="inspector-tab" role="tab" aria-controls="inspector-panel" aria-selected="false" tabindex="-1">Line inspector</button>
+        </div>
+        <div id="detail-state" class="card state-card">
+          <p id="detail-status" role="status">Loading observations…</p>
+          <button type="button" id="retry-detail" class="text-button" hidden>Retry spectrum</button>
+          <noscript><p>JavaScript is required to load and inspect spectra.</p></noscript>
+        </div>
+
+        <div id="overview-panel" role="tabpanel" aria-labelledby="overview-tab" tabindex="0" class="overview-grid" hidden>
+          <SpectrumPlot kind="overview" title="Optical spectrum" badge="Full range" reference="Rest wavelengths" />
+
+          <section class="card predictions" aria-labelledby="predictions-heading">
+            <header class="card-header">
+              <h2 id="predictions-heading">Predicted properties</h2>
+              <span class="badge" id="prediction-badge">Unavailable</span>
+            </header>
+            <p id="no-predictions" class="empty-predictions">No model predictions are available for this observation.</p>
+            <dl id="prediction-values" hidden>
+              {properties.map(({ key, label, symbol, detail, unit }) => (
+                <div class:list={['property', key]}>
+                  <dt><span class="metric-symbol" aria-hidden="true">{symbol}</span>{label}<small class="mono">{detail}</small></dt>
+                  <dd><span id={key}>—</span><small>{unit}</small></dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+
+          <section class="card features" aria-labelledby="features-heading">
+            <header class="card-header">
+              <h2 id="features-heading">Feature index</h2>
+              <button id="inspect-lines" class="text-button" type="button"><span aria-hidden="true">⊕</span> Inspect lines</button>
+            </header>
+            <div class="table-scroll">
+              <table aria-labelledby="features-heading">
+                <thead><tr><th scope="col">Feature</th><th scope="col">Rest λ (Å)</th><th scope="col">Species</th><th scope="col">Diagnostic</th></tr></thead>
+                <tbody>
+                  {featureIndex.map((line) => (
+                    <tr data-feature={line.id} class:list={[{ selected: line === defaultLine }]}>
+                      <th scope="row"><button type="button" class="feature-button" data-inspect={line.id}>{line.name}</button></th>
+                      <td class="mono">{formatRest.format(line.rest)}</td>
+                      <td>{line.species}</td>
+                      <td>{line.diagnostic}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card run-details" aria-labelledby="run-heading">
+            <header class="card-header"><h2 id="run-heading">Run details</h2><span aria-hidden="true">☷</span></header>
+            <dl>
+              <div><dt>Architecture</dt><dd>Unavailable</dd></div>
+              <div><dt>Wavelength grid</dt><dd id="wavelength-range">—</dd></div>
+              <div><dt>Preprocessing</dt><dd>Continuum normalized</dd></div>
+              <div><dt>Output targets</dt><dd>3 regressions</dd></div>
+            </dl>
+          </section>
+        </div>
+
+        <div id="inspector-panel" role="tabpanel" aria-labelledby="inspector-tab" tabindex="0" class="inspector-grid" hidden>
+          <section class="card atlas" aria-labelledby="atlas-heading">
+            <header>
+              <h2 id="atlas-heading">Line atlas</h2>
+              <p class="eyebrow">Vacuum rest frame</p>
+            </header>
+            <ul aria-label="Reference lines">
+              {lineAtlas.map((line) => (
+                <li>
+                  <button type="button" data-line={line.id} aria-pressed={line === defaultLine ? 'true' : 'false'}>
+                    <span class="line-symbol mono" aria-hidden="true">{line.symbol}</span>
+                    <span class="line-label">{line.name}<small class="mono">{formatRest.format(line.rest)} Å</small></span>
+                    <span class="line-arrow" aria-hidden="true">›</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <footer><p>¹ Central triplet component</p><p class="mono">{lineAtlas.length} reference features</p></footer>
+          </section>
+
+          <SpectrumPlot kind="profile" title={`${defaultLine.name} line profile`} badge={defaultLine.species} reference="Laboratory reference" window={`${lineWindow} Å window`} />
+
+          <section class="card doppler" aria-labelledby="doppler-heading">
+            <header class="card-header">
+              <div>
+                <h2 id="doppler-heading">Expected Doppler shift</h2>
+                <p id="doppler-description">Model radial velocity unavailable</p>
+              </div>
+            </header>
+            <dl>
+              <div><dt>Rest wavelength</dt><dd id="rest-wavelength">—</dd></div>
+              <div><dt>Shifted wavelength</dt><dd id="shifted-wavelength">—</dd></div>
+              <div><dt>Wavelength shift</dt><dd id="wavelength-shift">—</dd></div>
+            </dl>
+          </section>
+        </div>
+
+        <footer class="session-footer"><span>{PUBLIC_SPECTRA_FIXTURE ? 'Synthetic observation fixture' : 'SDSS optical spectra'}</span><span class="mono">Wavelengths in vacuum</span></footer>
+      </div>
     </main>
+    <script>
+      import '../workbench/workbench';
+    </script>
   </body>
 </html>
