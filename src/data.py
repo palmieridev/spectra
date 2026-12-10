@@ -1,8 +1,16 @@
 """Data loading and preprocessing for stellar spectra."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, overload
+
 import numpy as np
 from sklearn.preprocessing import StandardScaler
-from typing import Tuple, Optional
+
+if TYPE_CHECKING:
+    from torch import Tensor
+    from torch.utils.data import DataLoader
 
 
 class SpectraPreprocessor:
@@ -10,10 +18,10 @@ class SpectraPreprocessor:
 
     def __init__(self):
         self.flux_scaler = StandardScaler()
-        self.label_scalers = {}
+        self.label_scalers: dict[str, StandardScaler] = {}
         self.is_fitted = False
 
-    def fit(self, spectra: np.ndarray, labels: dict):
+    def fit(self, spectra: np.ndarray, labels: dict[str, np.ndarray]) -> SpectraPreprocessor:
         """Fit preprocessing scalers on training data.
 
         Args:
@@ -35,7 +43,17 @@ class SpectraPreprocessor:
         self.is_fitted = True
         return self
 
-    def transform(self, spectra: np.ndarray, labels: Optional[dict] = None) -> Tuple:
+    @overload
+    def transform(self, spectra: np.ndarray, labels: None = None) -> tuple[np.ndarray, None]: ...
+
+    @overload
+    def transform(
+        self, spectra: np.ndarray, labels: dict[str, np.ndarray]
+    ) -> tuple[np.ndarray, dict[str, np.ndarray]]: ...
+
+    def transform(
+        self, spectra: np.ndarray, labels: dict[str, np.ndarray] | None = None
+    ) -> tuple[np.ndarray, dict[str, np.ndarray] | None]:
         """Transform spectra and labels using fitted scalers.
 
         Args:
@@ -49,22 +67,24 @@ class SpectraPreprocessor:
             raise RuntimeError("Preprocessor must be fitted before transform()")
 
         # Normalize spectra
-        normalized_spectra = self.flux_scaler.transform(spectra)
+        normalized_spectra = np.asarray(self.flux_scaler.transform(spectra))
 
         # Normalize labels if provided
-        normalized_labels = None
+        normalized_labels: dict[str, np.ndarray] | None = None
         if labels is not None:
             normalized_labels = {}
             for label_name, label_values in labels.items():
                 if label_name in self.label_scalers:
-                    normalized = self.label_scalers[label_name].transform(
+                    normalized = np.asarray(self.label_scalers[label_name].transform(
                         label_values.reshape(-1, 1)
-                    ).flatten()
+                    )).ravel()
                     normalized_labels[label_name] = normalized
 
         return normalized_spectra, normalized_labels
 
-    def fit_transform(self, spectra: np.ndarray, labels: dict) -> Tuple:
+    def fit_transform(
+        self, spectra: np.ndarray, labels: dict[str, np.ndarray]
+    ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
         """Fit and transform in one step."""
         self.fit(spectra, labels)
         return self.transform(spectra, labels)
@@ -95,26 +115,23 @@ def load_sdss_spectra(
     return _load(cache_dir=cache_dir, n_stars=n_stars, min_snr=min_snr)
 
 
-def create_dataset(spectra: np.ndarray, labels: dict, batch_size: int = 32) -> tuple:
-    """Create TensorFlow dataset for training.
+def create_dataset(
+    spectra: np.ndarray,
+    labels: dict[str, np.ndarray],
+    batch_size: int = 32,
+    *,
+    label_order: Sequence[str] | None = None,
+    shuffle: bool = True,
+    pin_memory: bool = False,
+) -> tuple[DataLoader[tuple[Tensor, ...]], list[str]]:
+    """Batch spectra and float32 targets, with columns ordered by label name."""
+    import torch
+    from torch.utils.data import DataLoader, TensorDataset
 
-    Args:
-        spectra: Normalized spectra array (n_samples, n_wavelengths)
-        labels: Dict of normalized label arrays
-        batch_size: Batch size for training
-
-    Returns:
-        tf.data.Dataset with (spectra, labels_tuple) structure
-    """
-    import tensorflow as tf
-
-    # Convert labels dict to tuple for model compatibility
-    label_keys = sorted(labels.keys())
-    label_values = tuple(labels[k] for k in label_keys)
-
-    dataset = tf.data.Dataset.from_tensor_slices((spectra, label_values))
-    dataset = dataset.shuffle(len(spectra))
-    dataset = dataset.batch(batch_size)
-    dataset = dataset.prefetch(tf.data.AUTOTUNE)
-
-    return dataset, label_keys
+    label_keys = sorted(labels) if label_order is None else list(label_order)
+    targets = np.column_stack([labels[name] for name in label_keys])
+    dataset = TensorDataset(
+        torch.as_tensor(spectra, dtype=torch.float32),
+        torch.as_tensor(targets, dtype=torch.float32),
+    )
+    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, pin_memory=pin_memory), label_keys

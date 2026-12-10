@@ -1,36 +1,26 @@
-"""GPU configuration and utilities for TensorFlow."""
+"""PyTorch device selection and reporting."""
 
-import tensorflow as tf
+import os
 
-# Queried once at import time; reused by both configure_gpu() and get_device_info().
-_GPUS = tf.config.list_physical_devices('GPU')
-_CPUS = tf.config.list_physical_devices('CPU')
+import torch
 
 
-def configure_gpu() -> None:
-    """Enable dynamic memory growth on all available GPUs.
-
-    Prevents TensorFlow from pre-allocating the entire GPU VRAM, which
-    avoids OOM errors when sharing the device with other processes.
-    """
-    if _GPUS:
-        try:
-            for gpu in _GPUS:
-                tf.config.experimental.set_memory_growth(gpu, True)
-            print(f"✓ GPU configured: {len(_GPUS)} device(s) found")
-            for gpu in _GPUS:
-                print(f"  - {gpu}")
-        except RuntimeError as e:
-            print(f"✗ GPU configuration error: {e}")
-    else:
-        print("⚠ No GPU detected, falling back to CPU")
+def configure_gpu(device: str = "auto") -> torch.device:
+    """Select CUDA when available, or honor an explicitly requested device."""
+    available = torch.cuda.is_available()
+    if device == "cuda" and not available:
+        raise RuntimeError("CUDA was requested but PyTorch cannot access a CUDA device.")
+    if device == "auto":
+        device = "cuda" if available else "cpu"
+    return torch.device(device)
 
 
-def get_device_info() -> dict:
-    """Return a snapshot of the current TF device environment."""
+def get_device_info() -> dict[str, int | str | list[str] | None]:
+    count = torch.cuda.device_count() if torch.cuda.is_available() else 0
     return {
-        'gpus':            len(_GPUS),
-        'cpus':            len(_CPUS),
-        'gpu_devices':     [str(g) for g in _GPUS],
-        'tensorflow_version': tf.__version__,
+        "gpus": count,
+        "cpus": os.cpu_count(),
+        "gpu_devices": [torch.cuda.get_device_name(index) for index in range(count)],
+        "pytorch_version": str(torch.__version__),
+        "cuda_version": torch.version.cuda,
     }

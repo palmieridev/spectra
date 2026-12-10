@@ -6,7 +6,7 @@ Provides :class:`SDSSLoader`, which wraps ``astroquery.sdss.SDSS`` to:
    (Teff, [Fe/H], log g, radial velocity).
 2. Download BOSS spectra in parallel using a thread pool.
 3. Run the full preprocessing pipeline on each spectrum.
-4. Return arrays ready for TensorFlow training.
+4. Return arrays ready for training.
 
 Usage::
 

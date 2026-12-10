@@ -5,10 +5,10 @@
 ## Run `make` or `make help` to list available targets.
 ## ─────────────────────────────────────────────────────────────────────────────
 
-PYTHON     := uv run python
+PYTHON     := uv run --locked python
 UV         := uv
 VENV       := .venv
-PYTEST     := uv run pytest
+PYTEST     := uv run --locked pytest
 SRC        := src
 TESTS      := tests
 OUTPUT_DIR := models
@@ -21,12 +21,8 @@ SDSS_MIN_SNR ?= 15
 # ── Environment ───────────────────────────────────────────────────────────────
 
 .PHONY: install
-install: ## Create .venv and install all non-TF dependencies
-	$(UV) sync --extra dev
-
-.PHONY: install-tf
-install-tf: ## Install the locked training dependencies with Python 3.12
-	$(UV) sync --locked --python 3.12 --extra dev --extra tf
+install: ## Create the Python 3.14 environment and install PyTorch and test tools
+	$(UV) sync --locked --extra dev
 
 .PHONY: venv
 venv: ## Print the path to the active uv virtual environment
@@ -86,13 +82,12 @@ train-sdss: ## Train Conv1D on a saved SDSS dataset, fetching it if absent
 
 .PHONY: smoke
 smoke: ## Quick 2-epoch training smoke-test for both architectures
-	$(PYTHON) -m src.train --model-type dense  --data-source dummy --epochs 2 --batch-size 64
-	$(PYTHON) -m src.train --model-type conv1d --data-source dummy --epochs 2 --batch-size 64
+	$(PYTHON) -m src.train --model-type dense  --data-source dummy --epochs 2 --n-stars 64 --output-dir "$(OUTPUT_DIR)"
+	$(PYTHON) -m src.train --model-type conv1d --data-source dummy --epochs 2 --n-stars 64 --output-dir "$(OUTPUT_DIR)"
 
 .PHONY: gpu-info
-gpu-info: ## Print TensorFlow GPU / device information
-	@$(PYTHON) -c "from src.gpu_config import get_device_info; import json; print(json.dumps(get_device_info(), indent=2))" \
-		|| echo "TensorFlow not found in .venv — run 'make install-tf' first"
+gpu-info: ## Print PyTorch GPU and CUDA information
+	@$(PYTHON) -c "from src.gpu_config import get_device_info; import json; print(json.dumps(get_device_info(), indent=2))"
 
 # ── Data ──────────────────────────────────────────────────────────────────────
 

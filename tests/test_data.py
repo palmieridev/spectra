@@ -3,15 +3,7 @@
 import pytest
 import numpy as np
 
-# SpectraPreprocessor has no TensorFlow dependency — always importable.
 from src.data import SpectraPreprocessor, create_dataset
-
-# Check actual TF availability (needed for create_dataset which uses tf.data).
-try:
-    import tensorflow as _tf  # noqa: F401
-    TENSORFLOW_AVAILABLE = True
-except ImportError:
-    TENSORFLOW_AVAILABLE = False
 
 
 class TestSpectraPreprocessor:
@@ -83,9 +75,8 @@ class TestSpectraPreprocessor:
             preprocessor.fit(spectra.flatten(), labels)
 
 
-@pytest.mark.skipif(not TENSORFLOW_AVAILABLE, reason="TensorFlow not available")
 class TestDatasetCreation:
-    """Test TensorFlow dataset creation."""
+    """Test PyTorch dataset creation."""
 
     @pytest.fixture
     def normalized_data(self):
@@ -107,19 +98,26 @@ class TestDatasetCreation:
 
         assert label_keys == ['composition', 'radial_velocity', 'temperature']
 
-        # Verify first batch
-        for batch_x, batch_y in dataset.take(1):
-            assert batch_x.shape[0] <= 32
-            assert batch_x.shape[1] == spectra.shape[1]
-            assert len(batch_y) == 3
+        batches = list(dataset)
+        assert [len(batch_x) for batch_x, _ in batches] == [32, 18]
+        assert batches[0][0].shape[1] == spectra.shape[1]
+        assert batches[0][1].shape == (32, 3)
 
-    def test_dataset_prefetch(self, normalized_data):
-        """Test that dataset has proper prefetch."""
-        spectra, labels = normalized_data
-        dataset, _ = create_dataset(spectra, labels, batch_size=32)
+    def test_training_batches_match_model_output_order(self):
+        from src.models import OUTPUT_LABELS
+        from src.train import _make_dataset
 
-        # Should be able to iterate without errors
-        count = 0
-        for _ in dataset:
-            count += 1
-        assert count > 0
+        spectra = np.zeros((2, 8), dtype=np.float32)
+        labels = {
+            "composition": np.full(2, 2.0),
+            "radial_velocity": np.full(2, 3.0),
+            "temperature": np.full(2, 1.0),
+        }
+
+        dataset, label_keys = _make_dataset(spectra, labels, batch_size=2, model_type="conv1d")
+        batch_x, batch_y = next(iter(dataset))
+
+        assert label_keys == list(OUTPUT_LABELS)
+        assert batch_x.shape == (2, 1, 8)
+        for actual, name in zip(batch_y.T, OUTPUT_LABELS, strict=True):
+            np.testing.assert_array_equal(actual.numpy(), labels[name])

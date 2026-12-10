@@ -2,7 +2,7 @@
 name = "stellar-spectra-analyzer"
 version = "0.1.0"
 description = "Multi-task neural network for predicting stellar properties from SDSS spectra"
-requires-python = ">=3.11"
+requires-python = ">=3.14,<3.15"
 
 dependencies = [
     # Core scientific stack
@@ -16,14 +16,11 @@ dependencies = [
     "specutils>=1.11.0",
     # Visualisation
     "matplotlib>=3.7.0",
+    "torch==2.14.1",
+    "tensorboard>=2.13.0",
 ]
 
 [project.optional-dependencies]
-# Install the training dependencies with `make install-tf`.
-tf = [
-    "tensorflow>=2.13.0",
-    "tensorboard>=2.13.0",
-]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
@@ -32,6 +29,14 @@ dev = [
 
 [tool.uv]
 # uv resolves the dependency graph; lock file is committed for reproducibility.
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

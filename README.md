@@ -1,220 +1,90 @@
 # Stellar Spectra Analyzer
 
-A TensorFlow-based neural network for predicting stellar properties (temperature, composition, radial velocity) from spectroscopic data using SDSS observations.
+A PyTorch project for predicting effective temperature, iron abundance `[Fe/H]`,
+and radial velocity from SDSS stellar spectra.
 
-## Features
+## Setup
 
-- **Multi-task regression**: Simultaneously predicts temperature, composition, and radial velocity
-- **GPU optimized**: Configured for NVIDIA 4060 GPU with dynamic memory growth
-- **Test-driven development**: Comprehensive test suite using pytest
-- **Data preprocessing**: StandardScaler normalization for stable training
-- **Production-ready**: Model checkpointing, early stopping, learning rate reduction
-
-## Project Structure
-
-```
-spectra/
-├── src/
-│   ├── __init__.py           # Package exports
-│   ├── gpu_config.py         # GPU configuration & utilities
-│   ├── data.py               # Data loading & preprocessing
-│   ├── models.py             # Neural network architectures
-│   └── train.py              # Training pipeline
-├── tests/
-│   ├── __init__.py
-│   ├── conftest.py           # Pytest configuration
-│   ├── test_data.py          # Data preprocessing tests
-│   └── test_models.py        # Model architecture tests
-├── data/
-│   ├── raw/                  # Original SDSS data
-│   └── processed/            # Preprocessed data
-├── models/                   # Saved model artifacts
-├── requirements.txt          # Python dependencies
-└── pytest.ini                # Pytest configuration
-```
-
-## Installation
-
-1. Clone the repository:
-```bash
-cd spectra
-```
-
-2. Create a virtual environment:
-```bash
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-```
-
-3. Install dependencies:
-```bash
-pip install -r requirements.txt
-```
-
-4. Verify GPU detection:
-```bash
-python -c "from src.gpu_config import get_device_info; print(get_device_info())"
-```
-
-## Quick Start
-
-### 1. Run Tests (TDD Approach)
-
-Run the full test suite:
-```bash
-pytest
-```
-
-Run with coverage:
-```bash
-pytest --cov=src --cov-report=html
-```
-
-Run specific test file:
-```bash
-pytest tests/test_models.py -v
-```
-
-### 2. Train Model
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run:
 
 ```bash
-python -m src.train --epochs 100 --batch-size 32 --output-dir ./models
+make install
+make test
+make gpu-info
 ```
 
-### 3. Use Trained Model
+The project uses CPython 3.14 and a `uv`-managed `.venv`. On Linux x86-64 the
+lockfile selects the PyTorch CUDA 13.0 build. Training uses CUDA when available
+and falls back to CPU. The training CLI accepts `--device cpu` or `--device cuda`
+to select a device explicitly.
+
+## Train a model
+
+```bash
+make smoke          # Two short synthetic runs, one per architecture
+make train-dense    # Dense baseline on synthetic spectra
+make train-conv1d   # 1D convolutional model on synthetic spectra
+make train-sdss     # Conv1D on real SDSS spectra
+```
+
+`make train-sdss` uses `data/processed/sdss.npz` and fetches a sample if the file
+is missing. `make fetch-sdss` refreshes the sample. See the
+[SDSS data notes](docs/sdss-data.md) for selection, preprocessing, and dataset
+options.
+
+The dense model accepts spectra shaped `(batch, wavelengths)`. The Conv1D model
+accepts `(batch, 1, wavelengths)`. Both return a dictionary of three labeled
+outputs. Training uses Adam, a mean squared error per output, and validation
+loss for learning-rate scheduling and early stopping. TensorBoard logs go under
+`models/logs/`.
+
+## Use a checkpoint
+
+Each `.pt` checkpoint stores the model architecture and weights, optimizer and
+scheduler state, and the training-set means and scales. The following loads a
+checkpoint on CPU and predicts physical values from preprocessed spectra on
+the same wavelength grid used for training.
 
 ```python
-from src.gpu_config import configure_gpu
-from src.models import create_spectra_model, compile_model
-from src.data import SpectraPreprocessor
-import tensorflow as tf
-import numpy as np
+import torch
 
-# Configure GPU
-configure_gpu()
+from src.models import create_conv1d_spectra_model, create_spectra_model
 
-# Load preprocessor and model
-preprocessor = ...  # Load your fitted preprocessor
-model = tf.keras.models.load_model('models/best_model.h5')
+checkpoint = torch.load("models/best_conv1d_model.pt", map_location="cpu", weights_only=True)
+factory = create_conv1d_spectra_model if checkpoint["model_type"] == "conv1d" else create_spectra_model
+model = factory(checkpoint["input_shape"])
+model.load_state_dict(checkpoint["model_state_dict"])
+model.eval()
 
-# Prepare new spectra
-new_spectra = np.random.randn(10, 3000)  # 10 spectra, 3000 wavelength bins
-normalized, _ = preprocessor.transform(new_spectra)
+# spectra is a 2D NumPy array of continuum-normalized spectra on the shared grid.
+scales = checkpoint["preprocessing"]
+inputs = (torch.as_tensor(spectra) - scales["flux_mean"]) / scales["flux_scale"]
+if checkpoint["model_type"] == "conv1d":
+    inputs = inputs.unsqueeze(1)
 
-# Predict
-predictions = model.predict(normalized)
-temperatures, compositions, velocities = predictions
+with torch.inference_mode():
+    outputs = model(inputs.float())
+
+predictions = {
+    name: values.squeeze(1) * scales["labels"][name]["scale"] + scales["labels"][name]["mean"]
+    for name, values in outputs.items()
+}
 ```
 
-## Model Architecture
+Legacy Keras checkpoints require retraining with the PyTorch models. The labeled
+SDSS dataset can be reused.
 
-### Shared Feature Extraction
-- Dense(512) → BatchNorm → Dropout(0.3)
-- Dense(256) → BatchNorm → Dropout(0.3)
-- Dense(128) → BatchNorm
+## Development
 
-### Task-Specific Output Heads
-- Temperature: Dense(64) → Dense(1, linear)
-- Composition: Dense(64) → Dense(1, linear)
-- Radial Velocity: Dense(64) → Dense(1, linear)
-
-### Training Configuration
-- **Optimizer**: Adam (lr=0.001)
-- **Loss**: Mean Squared Error (MSE) for each task
-- **Callbacks**:
-  - EarlyStopping (patience=5)
-  - ModelCheckpoint (best model)
-  - ReduceLROnPlateau (factor=0.5, patience=3)
-
-## Loading SDSS Data
-
-Use the Make targets to fetch a labeled SDSS DR17 dataset and train the Conv1D model.
-
-```bash
-make install-tf
-make fetch-sdss
-make train-sdss
-```
-
-The first command saves spectra, labels, and observation IDs together in
-`data/processed/sdss.npz`. The training target reuses that file across runs and
-fetches it if it is missing. See the [SDSS data notes](docs/sdss-data.md) for the
-catalog filters, preprocessing, and dataset options.
-
-## Best Practices Applied
-
-### TensorFlow & Keras
-✓ Normalization before training
-✓ Batch normalization for stability
-✓ Dropout for regularization
-✓ Appropriate activation functions (ReLU for hidden, linear for regression)
-✓ Proper loss functions (MSE for regression)
-✓ Model checkpointing and early stopping
-
-### Test-Driven Development
-✓ Test data preprocessing (shapes, normalization)
-✓ Test model architecture (input/output shapes)
-✓ Test training loop (gradient updates)
-✓ Test inference (predictions)
-✓ Fixtures for reusable test data
-
-### GPU Optimization
-✓ Dynamic memory growth (prevent OOM)
-✓ Data prefetching (tf.data.AUTOTUNE)
-✓ Batch processing for GPU efficiency
-✓ Automatic mixed precision capable (add `tf.keras.mixed_precision`)
-
-## Configuration for NVIDIA 4060
-
-The 4060 has 24GB VRAM. Current settings:
-- Batch size: 32 (adjust if memory errors occur)
-- Hidden units: [512, 256, 128]
-- Dropout: 0.3
-
-If you encounter OOM errors:
-1. Reduce batch size: `--batch-size 16`
-2. Reduce hidden units in models.py
-3. Increase data prefetch parallelism
-
-If you have memory to spare:
-1. Increase batch size: `--batch-size 64`
-2. Increase hidden layer units for better capacity
-
-## Development Workflow
-
-1. **Write tests first**: Define test cases in `tests/`
-2. **Implement features**: Add code to `src/`
-3. **Run tests**: `pytest` to verify
-4. **Train & evaluate**: Use `src/train.py`
-5. **Commit**: Git commit with passing tests
-
-Example:
-```bash
-# 1. Add new test for preprocessing
-echo "def test_new_feature(): ..." >> tests/test_data.py
-
-# 2. Implement feature
-# ... edit src/data.py
-
-# 3. Run tests
-pytest tests/test_data.py -v
-
-# 4. Train and evaluate
-python -m src.train --epochs 50
-```
-
-## Next Steps
-
-1. **Add inference pipeline**: Create `src/inference.py` for model serving
-2. **Expand evaluation**: Add metrics for spectral synthesis accuracy
-3. **Hyperparameter tuning**: Use Keras Tuner for AutoML
-4. **Model export**: Convert to TensorFlow Lite for mobile deployment
+Run `make test` for the full suite, `make test-fast` for CPU-focused checks,
+`make test-gpu` for CUDA checks, and `make test-cov` for a coverage report.
+Dependencies are declared in `pyproject.toml` and locked in `uv.lock`.
 
 ## References
 
-- [TensorFlow Keras Guide](https://www.tensorflow.org/guide/keras)
+- [PyTorch documentation](https://docs.pytorch.org/)
 - [SDSS Data Release](https://www.sdss.org/)
-- [Spectroscopic Analysis](https://arxiv.org/abs/astro-ph/0502026)
+- [Spectroscopic Analysis](https://arxiv.org/abs/1412.3556)
 
 ## License
 

@@ -1,144 +1,198 @@
-"""Training script for stellar spectra analyzer.
+"""Train the PyTorch models on synthetic spectra or an SDSS dataset."""
 
-Supports two model architectures and two data sources via CLI flags::
-
-    # Dense model, dummy data (default — no internet required)
-    python -m src.train --model-type dense --data-source dummy
-
-    # Conv1D model, dummy data
-    python -m src.train --model-type conv1d --data-source dummy
-
-    # Conv1D model, real SDSS data (requires internet)
-    python -m src.train --model-type conv1d --data-source sdss --n-stars 2000
-
-GPU training on the RTX 4060 is configured automatically via
-:func:`src.gpu_config.configure_gpu`.
-"""
+from __future__ import annotations
 
 import argparse
-import numpy as np
-import tensorflow as tf
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import numpy as np
+import torch
 from sklearn.model_selection import train_test_split
+from torch import nn
+from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
 
-from src.gpu_config import configure_gpu, get_device_info
-from src.models import create_spectra_model, create_conv1d_spectra_model, compile_model, OUTPUT_LABELS
 from src.data import SpectraPreprocessor, create_dataset
+from src.gpu_config import configure_gpu, get_device_info
+from src.models import OUTPUT_LABELS, create_conv1d_spectra_model, create_spectra_model
 
 
-def _make_dummy_data(n_samples: int, n_wavelengths: int):
-    """Return synthetic (spectra, labels) arrays for smoke-testing."""
-    spectra = np.random.randn(n_samples, n_wavelengths).astype(np.float32)
+def _make_dummy_data(n_samples: int, n_wavelengths: int, seed: int):
+    rng = np.random.default_rng(seed)
+    spectra = rng.standard_normal((n_samples, n_wavelengths), dtype=np.float32)
     labels = {
-        'temperature':    np.random.uniform(4000, 10000, n_samples),
-        'composition':    np.random.uniform(-2.5, 0.5, n_samples),
-        'radial_velocity': np.random.uniform(-300, 300, n_samples),
+        "temperature": rng.uniform(4000, 10000, n_samples),
+        "composition": rng.uniform(-2.5, 0.5, n_samples),
+        "radial_velocity": rng.uniform(-300, 300, n_samples),
     }
     return spectra, labels
 
 
-def _split_labels(labels: dict, idx) -> dict:
-    """Index every label array by *idx* — works for both ndarray and list indices."""
-    return {k: v[idx] for k, v in labels.items()}
+def _split_labels(labels: dict[str, np.ndarray], indices: np.ndarray) -> dict[str, np.ndarray]:
+    return {name: values[indices] for name, values in labels.items()}
 
 
-def _make_dataset(spectra: np.ndarray, labels: dict, batch_size: int, model_type: str):
-    """Create a batched tf.data.Dataset for *model_type*.
+def _make_dataset(
+    spectra: np.ndarray,
+    labels: dict[str, np.ndarray],
+    batch_size: int,
+    model_type: str,
+    *,
+    shuffle: bool = True,
+    pin_memory: bool = False,
+):
+    """Convert spectra to (batch, 1, wavelengths) for the Conv1D model."""
+    if model_type == "conv1d":
+        spectra = spectra[:, np.newaxis, :]
+    return create_dataset(
+        spectra, labels, batch_size, label_order=OUTPUT_LABELS,
+        shuffle=shuffle, pin_memory=pin_memory,
+    )
 
-    Conv1D expects an extra trailing channel dimension ``(n, wavelengths, 1)``.
-    Both branches delegate to :func:`~src.data.create_dataset` for consistent
-    shuffling / prefetch behaviour.
-    """
-    if model_type == 'conv1d':
-        spectra = spectra[..., np.newaxis]
-    return create_dataset(spectra, labels, batch_size=batch_size)
+
+def _run_epoch(
+    model: nn.Module,
+    batches: DataLoader[tuple[torch.Tensor, ...]],
+    device: torch.device,
+    optimizer: torch.optim.Optimizer | None = None,
+) -> tuple[float, list[float]]:
+    model.train(optimizer is not None)
+    squared_error = torch.zeros(len(OUTPUT_LABELS), device=device)
+    absolute_error = torch.zeros_like(squared_error)
+    count = 0
+    with torch.inference_mode() if optimizer is None else nullcontext():
+        for spectra, targets in batches:
+            spectra = spectra.to(device, non_blocking=True)
+            targets = targets.to(device, non_blocking=True)
+            if optimizer is not None:
+                optimizer.zero_grad(set_to_none=True)
+
+            predictions = model(spectra)
+            residuals = torch.cat([predictions[name] for name in OUTPUT_LABELS], dim=1) - targets
+            squared = residuals.square()
+            if optimizer is not None:
+                squared.mean(dim=0).sum().backward()
+                optimizer.step()
+
+            squared_error += squared.detach().sum(dim=0)
+            absolute_error += residuals.detach().abs().sum(dim=0)
+            count += len(spectra)
+
+    return (squared_error.sum() / count).item(), (absolute_error / count).tolist()
+
+
+def _save_checkpoint(path: Path, checkpoint: dict[str, object]) -> None:
+    with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            torch.save(checkpoint, handle)
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def train(
     spectra_train: np.ndarray,
-    labels_train: dict,
+    labels_train: dict[str, np.ndarray],
     spectra_val: np.ndarray,
-    labels_val: dict,
+    labels_val: dict[str, np.ndarray],
     epochs: int = 50,
     batch_size: int = 32,
-    output_dir: str = './models',
-    model_type: str = 'dense',
+    output_dir: str | Path = "./models",
+    model_type: str = "dense",
     learning_rate: float = 0.001,
+    *,
+    device: str = "auto",
+    seed: int = 42,
 ):
-    """Train the stellar spectra analyzer model.
+    """Fit a PyTorch model and return the best model, its preprocessor, and epoch metrics."""
+    if epochs < 1 or batch_size < 1 or not len(spectra_train) or not len(spectra_val):
+        raise ValueError("Training requires positive epochs and batch size and two nonempty splits.")
 
-    Args:
-        spectra_train: Training spectra ``(n_train, n_wavelengths)``.
-        labels_train:  Training labels dict.
-        spectra_val:   Validation spectra.
-        labels_val:    Validation labels dict.
-        epochs:        Number of training epochs.
-        batch_size:    Mini-batch size.
-        output_dir:    Directory for model checkpoints.
-        model_type:    ``'dense'`` or ``'conv1d'``.
-        learning_rate: Adam learning rate.
+    training_device = configure_gpu(device)
+    use_cuda = training_device.type == "cuda"
+    torch.manual_seed(seed)
+    print(f"Training on {training_device}. Device info: {get_device_info()}")
 
-    Returns:
-        Tuple ``(model, preprocessor, history)``.
-    """
-    configure_gpu()
-    print("Device info:", get_device_info())
-
-    print("\n[1/4] Preprocessing data…")
     preprocessor = SpectraPreprocessor()
-    spectra_train_norm, labels_train_norm = preprocessor.fit_transform(spectra_train, labels_train)
-    spectra_val_norm, labels_val_norm = preprocessor.transform(spectra_val, labels_val)
-
-    print("[2/4] Creating datasets…")
-    train_dataset, _ = _make_dataset(spectra_train_norm, labels_train_norm, batch_size, model_type)
-    val_dataset, _   = _make_dataset(spectra_val_norm,   labels_val_norm,   batch_size, model_type)
-
-    print("[3/4] Building model…")
-    input_shape = spectra_train.shape[1]
-    if model_type == 'conv1d':
-        model = create_conv1d_spectra_model(input_shape)
-        print(f"  Architecture: Conv1D (StarNet-inspired), input ({input_shape}, 1)")
-    else:
-        model = create_spectra_model(input_shape)
-        print(f"  Architecture: Dense multi-task, input ({input_shape},)")
-
-    compile_model(model, learning_rate=learning_rate)
-    model.summary()
-
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
-    best_path  = f'{output_dir}/best_{model_type}_model.keras'
-    final_path = f'{output_dir}/final_{model_type}_model.keras'
-
-    callbacks = [
-        tf.keras.callbacks.EarlyStopping(
-            monitor='val_loss', patience=10,
-            restore_best_weights=True, verbose=1,
-        ),
-        tf.keras.callbacks.ModelCheckpoint(
-            filepath=best_path, monitor='val_loss',
-            save_best_only=True, verbose=1,
-        ),
-        tf.keras.callbacks.ReduceLROnPlateau(
-            monitor='val_loss', factor=0.5,
-            patience=5, min_lr=1e-7, verbose=1,
-        ),
-        tf.keras.callbacks.TensorBoard(
-            log_dir=f'{output_dir}/logs/{model_type}', histogram_freq=1,
-        ),
-    ]
-
-    print("[4/4] Training model…")
-    history = model.fit(
-        train_dataset,
-        validation_data=val_dataset,
-        epochs=epochs,
-        callbacks=callbacks,
-        verbose=1,
+    train_spectra, train_labels = preprocessor.fit_transform(spectra_train, labels_train)
+    val_spectra, val_labels = preprocessor.transform(spectra_val, labels_val)
+    train_batches, _ = _make_dataset(
+        train_spectra, train_labels, batch_size, model_type, pin_memory=use_cuda
+    )
+    val_batches, _ = _make_dataset(
+        val_spectra, val_labels, batch_size, model_type, shuffle=False, pin_memory=use_cuda
     )
 
-    model.save(final_path)
-    print(f"\n✓ Training complete.\n  Best  → {best_path}\n  Final → {final_path}")
-    return model, preprocessor, history
+    input_shape = spectra_train.shape[1]
+    factory = create_conv1d_spectra_model if model_type == "conv1d" else create_spectra_model
+    model = factory(input_shape).to(training_device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, factor=0.5, patience=5, min_lr=1e-7
+    )
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    best_path = output_dir / f"best_{model_type}_model.pt"
+    final_path = output_dir / f"final_{model_type}_model.pt"
+    scales = {
+        "flux_mean": torch.as_tensor(preprocessor.flux_scaler.mean_),
+        "flux_scale": torch.as_tensor(preprocessor.flux_scaler.scale_),
+        "labels": {
+            name: {
+                "mean": float(np.asarray(preprocessor.label_scalers[name].mean_).item()),
+                "scale": float(np.asarray(preprocessor.label_scalers[name].scale_).item()),
+            }
+            for name in OUTPUT_LABELS
+        },
+    }
+    best_loss = float("inf")
+    best_epoch = 0
+    history: dict[str, list[float]] = {"loss": [], "val_loss": []}
+    for name in OUTPUT_LABELS:
+        history[f"{name}_mae"] = []
+        history[f"val_{name}_mae"] = []
+
+    with SummaryWriter(log_dir=str(output_dir / "logs" / model_type)) as writer:
+        for epoch in range(1, epochs + 1):
+            loss, mae = _run_epoch(model, train_batches, training_device, optimizer)
+            val_loss, val_mae = _run_epoch(model, val_batches, training_device)
+            if not np.isfinite(val_loss):
+                raise ValueError("Validation loss is non-finite.")
+            scheduler.step(val_loss)
+            metrics = {"loss": loss, "val_loss": val_loss}
+            for name, train_error, val_error in zip(OUTPUT_LABELS, mae, val_mae, strict=True):
+                metrics[f"{name}_mae"] = train_error
+                metrics[f"val_{name}_mae"] = val_error
+            for name, value in metrics.items():
+                history[name].append(value)
+                writer.add_scalar(name, value, epoch)
+            print(f"Epoch {epoch}/{epochs}  loss={loss:.4f}  val_loss={val_loss:.4f}")
+
+            if val_loss < best_loss:
+                best_loss, best_epoch = val_loss, epoch
+                _save_checkpoint(best_path, {
+                    "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "scheduler_state_dict": scheduler.state_dict(),
+                    "model_type": model_type,
+                    "input_shape": input_shape,
+                    "epoch": epoch,
+                    "val_loss": val_loss,
+                    "preprocessing": scales,
+                })
+            if epoch - best_epoch >= 10:
+                break
+
+    checkpoint = torch.load(best_path, map_location=training_device, weights_only=True)
+    model.load_state_dict(checkpoint["model_state_dict"])
+    _save_checkpoint(final_path, checkpoint)
+    print(f"Training complete. Best checkpoint: {best_path}. Final checkpoint: {final_path}")
+    return model.eval(), preprocessor, history
 
 
 if __name__ == '__main__':
@@ -157,6 +211,8 @@ if __name__ == '__main__':
     parser.add_argument('--sdss-snapshot', type=Path, help='Use a saved SDSS .npz dataset')
     parser.add_argument('--learning-rate', type=float, default=0.001)
     parser.add_argument('--val-fraction',  type=float, default=0.15)
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     if args.sdss_snapshot is not None and args.data_source != 'sdss':
@@ -179,29 +235,28 @@ if __name__ == '__main__':
     else:
         n_wavelengths = 3748
         print(f"Generating {args.n_stars} synthetic spectra ({n_wavelengths} bins)…")
-        spectra_all, labels_all = _make_dummy_data(args.n_stars, n_wavelengths)
+        spectra_all, labels_all = _make_dummy_data(args.n_stars, n_wavelengths, args.seed)
 
     if len(spectra_all) < 2:
         parser.error('Training requires at least two spectra for a training/validation split')
 
     # Train / validation split via sklearn for reproducible shuffling.
-    label_arrays = [labels_all[k] for k in OUTPUT_LABELS]
-    splits = train_test_split(
-        spectra_all, *label_arrays,
+    train_indices, val_indices = train_test_split(
+        np.arange(len(spectra_all)),
         test_size=args.val_fraction,
-        random_state=42,
+        random_state=args.seed,
     )
-    # train_test_split returns [X_train, X_test, y0_train, y0_test, y1_train, y1_test, ...]
-    spectra_train, spectra_val = splits[0], splits[1]
-    labels_train = {k: splits[2 + i * 2]     for i, k in enumerate(OUTPUT_LABELS)}
-    labels_val   = {k: splits[2 + i * 2 + 1] for i, k in enumerate(OUTPUT_LABELS)}
+    train_indices = np.asarray(train_indices, dtype=np.intp)
+    val_indices = np.asarray(val_indices, dtype=np.intp)
 
     train(
-        spectra_train, labels_train,
-        spectra_val,   labels_val,
+        spectra_all[train_indices], _split_labels(labels_all, train_indices),
+        spectra_all[val_indices], _split_labels(labels_all, val_indices),
         epochs=args.epochs,
         batch_size=args.batch_size,
         output_dir=args.output_dir,
         model_type=args.model_type,
         learning_rate=args.learning_rate,
+        device=args.device,
+        seed=args.seed,
     )
