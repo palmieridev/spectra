@@ -1,16 +1,18 @@
 ## ─────────────────────────────────────────────────────────────────────────────
 ## Stellar Spectra Analyzer — developer commands
 ##
-## All Python tasks run inside the uv-managed virtual environment (.venv).
+## ML tasks use the uv-managed environment at packages/ml/.venv.
 ## Run `make` or `make help` to list available targets.
 ## ─────────────────────────────────────────────────────────────────────────────
 
-PYTHON     := uv run --locked python
 UV         := uv
-VENV       := .venv
-PYTEST     := uv run --locked pytest
-SRC        := src
-TESTS      := tests
+ML_DIR     := packages/ml
+VENV       := $(ML_DIR)/.venv
+ML_RUN     := PYTHONPATH="$(abspath $(ML_DIR))$${PYTHONPATH:+:$$PYTHONPATH}" $(UV) run --project $(ML_DIR) --locked
+PYTHON     := $(ML_RUN) python
+PYTEST     := $(ML_RUN) pytest
+SRC        := $(ML_DIR)/src
+TESTS      := $(ML_DIR)/tests
 OUTPUT_DIR := models
 SDSS_DATASET ?= data/processed/sdss.npz
 SDSS_STARS   ?= 2000
@@ -22,11 +24,11 @@ SDSS_MIN_SNR ?= 15
 
 .PHONY: install
 install: ## Create the Python 3.14 environment and install PyTorch and test tools
-	$(UV) sync --locked --extra dev
+	$(UV) sync --project $(ML_DIR) --locked --extra dev
 
 .PHONY: venv
 venv: ## Print the path to the active uv virtual environment
-	@$(UV) run python -c "import sys; print(sys.prefix)"
+	@$(PYTHON) -c "import sys; print(sys.prefix)"
 
 # ── Testing ───────────────────────────────────────────────────────────────────
 
@@ -99,9 +101,9 @@ fetch-sdss: ## Download and save a fresh SDSS dataset with labels and observatio
 
 .PHONY: clean
 clean: ## Remove compiled Python files and test caches
-	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
-	find . -type f -name "*.pyc"     -delete 2>/dev/null || true
-	rm -rf .pytest_cache htmlcov .coverage
+	find $(SRC) $(TESTS) -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+	find $(SRC) $(TESTS) -type f -name "*.pyc"     -delete 2>/dev/null || true
+	rm -rf $(ML_DIR)/.pytest_cache .pytest_cache htmlcov .coverage
 
 .PHONY: clean-models
 clean-models: ## Remove saved model checkpoints

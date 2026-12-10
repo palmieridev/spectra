@@ -2,7 +2,7 @@
 
 This project fetches **optical stellar spectra** plus a small set of stellar-parameter labels from the Sloan Digital Sky Survey (SDSS).
 
-The loader lives in `src/sdss_loader.py` and does two separate jobs:
+The [loader](../packages/ml/src/sdss_loader.py) does two separate jobs:
 
 1. **query catalog metadata** from SDSS CAS tables, and
 2. **download spectra** from SDSS FITS products using the returned identifiers.
@@ -91,7 +91,7 @@ Each spectrum goes through:
 2. **interpolation** onto a shared SDSS wavelength grid,
 3. **continuum normalization** using a running median.
 
-The common grid is defined in `src/preprocessing.py` as:
+The common grid is defined in [preprocessing.py](../packages/ml/src/preprocessing.py):
 
 - wavelength range: about **3800 Å to 9200 Å**
 - bins: **3748**

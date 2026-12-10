@@ -3,6 +3,10 @@
 A PyTorch project for predicting effective temperature, iron abundance `[Fe/H]`,
 and radial velocity from SDSS stellar spectra.
 
+The ML project lives in [`packages/ml/`](packages/ml/). The web and API apps live
+in `apps/`, and [`packages/shared-schemas/`](packages/shared-schemas/) is the home
+for shared data contracts. Run the Make commands below from the repository root.
+
 ## Setup
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run:
@@ -13,7 +17,8 @@ make test
 make gpu-info
 ```
 
-The project uses CPython 3.14 and a `uv`-managed `.venv`. On Linux x86-64 the
+The ML project uses CPython 3.14 and a uv-managed environment at
+`packages/ml/.venv`. On Linux x86-64 the
 lockfile selects the PyTorch CUDA 13.0 build. Training uses CUDA when available
 and falls back to CPU. The training CLI accepts `--device cpu` or `--device cuda`
 to select a device explicitly.
@@ -45,12 +50,15 @@ scheduler state, and the training-set means and scales. The following loads a
 checkpoint on CPU and predicts physical values from preprocessed spectra on
 the same wavelength grid used for training.
 
+Open a Python session from the repository root with
+`uv run --directory packages/ml --locked python`.
+
 ```python
 import torch
 
 from src.models import create_conv1d_spectra_model, create_spectra_model
 
-checkpoint = torch.load("models/best_conv1d_model.pt", map_location="cpu", weights_only=True)
+checkpoint = torch.load("../../models/best_conv1d_model.pt", map_location="cpu", weights_only=True)
 factory = create_conv1d_spectra_model if checkpoint["model_type"] == "conv1d" else create_spectra_model
 model = factory(checkpoint["input_shape"])
 model.load_state_dict(checkpoint["model_state_dict"])
@@ -78,7 +86,8 @@ SDSS dataset can be reused.
 
 Run `make test` for the full suite, `make test-fast` for CPU-focused checks,
 `make test-gpu` for CUDA checks, and `make test-cov` for a coverage report.
-Dependencies are declared in `pyproject.toml` and locked in `uv.lock`.
+ML dependencies are declared in [`packages/ml/pyproject.toml`](packages/ml/pyproject.toml)
+and locked in [`packages/ml/uv.lock`](packages/ml/uv.lock).
 
 ## References
 
