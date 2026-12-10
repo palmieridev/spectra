@@ -7,7 +7,7 @@ Pipeline order per spectrum:
 """
 
 import numpy as np
-from scipy import interpolate, ndimage
+from scipy import ndimage
 
 # Common wavelength grid (SDSS BOSS optical range, log-spaced, 3748 pixels).
 SDSS_WAVE_GRID: np.ndarray = np.logspace(
@@ -43,13 +43,12 @@ def normalize_continuum(flux: np.ndarray, window_size: int = 150) -> np.ndarray:
 def interpolate_to_grid(
     wavelength: np.ndarray,
     flux: np.ndarray,
-    target_grid: np.ndarray = None,
+    target_grid: np.ndarray | None = None,
 ) -> np.ndarray:
     """Resample a spectrum onto a common wavelength grid.
 
     Out-of-range pixels are filled with the nearest edge value to keep the
-    output NaN-free.  All arithmetic stays in float32 to avoid unnecessary
-    dtype promotion.
+    output NaN-free. The returned array is float32.
 
     Args:
         wavelength:  Source wavelength array (Å, monotonically increasing).
@@ -67,14 +66,7 @@ def interpolate_to_grid(
     flux = np.asarray(flux, dtype=np.float32)
     target_grid = np.asarray(target_grid, dtype=np.float32)
 
-    interp_fn = interpolate.interp1d(
-        wavelength,
-        flux,
-        kind='linear',
-        bounds_error=False,
-        fill_value=(flux[0], flux[-1]),
-    )
-    return interp_fn(target_grid).astype(np.float32)
+    return np.interp(target_grid, wavelength, flux).astype(np.float32)
 
 
 def mask_bad_pixels(flux: np.ndarray, ivar: np.ndarray) -> np.ndarray:
@@ -106,14 +98,7 @@ def mask_bad_pixels(flux: np.ndarray, ivar: np.ndarray) -> np.ndarray:
     indices = np.arange(len(flux), dtype=np.float32)
     good = ~bad_mask
 
-    fill_fn = interpolate.interp1d(
-        indices[good],
-        flux[good],
-        kind='linear',
-        bounds_error=False,
-        fill_value=(flux[good][0], flux[good][-1]),
-    )
-    flux[bad_mask] = fill_fn(indices[bad_mask]).astype(np.float32)
+    flux[bad_mask] = np.interp(indices[bad_mask], indices[good], flux[good])
     return flux
 
 
@@ -121,7 +106,7 @@ def preprocess_spectrum(
     wavelength: np.ndarray,
     flux: np.ndarray,
     ivar: np.ndarray,
-    target_grid: np.ndarray = None,
+    target_grid: np.ndarray | None = None,
 ) -> np.ndarray:
     """End-to-end preprocessing pipeline for a single stellar spectrum.
 
