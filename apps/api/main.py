@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 from zipfile import BadZipFile
+from zlib import error as DecompressionError
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -62,6 +63,8 @@ class Snapshot:
             wavelength = archive["wavelength"]
             id_columns = [archive[key] for key in ("plate", "mjd", "fiberID")]
 
+        if not all(isinstance(array, np.ndarray) for array in (spectra, wavelength, *id_columns)):
+            raise ValueError("expected NumPy arrays for spectrum, wavelength, and observation IDs")
         if (
             spectra.ndim != 2
             or wavelength.ndim != 1
@@ -95,7 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     path = Path(os.environ.get("SPECTRA_SNAPSHOT", DEFAULT_SNAPSHOT))
     try:
         app.state.snapshot = Snapshot.load(path)
-    except (OSError, ValueError, KeyError, BadZipFile, EOFError) as exc:
+    except (OSError, ValueError, KeyError, BadZipFile, EOFError, DecompressionError) as exc:
         logger.warning("Could not load SDSS snapshot %s: %s", path, exc)
         app.state.snapshot = None
     yield
